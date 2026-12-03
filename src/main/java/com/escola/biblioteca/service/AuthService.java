@@ -3,11 +3,13 @@ package com.escola.biblioteca.service;
 import com.escola.biblioteca.dto.request.LoginRequest;
 import com.escola.biblioteca.dto.response.TokenPair;
 import com.escola.biblioteca.exception.BusinessException;
+import com.escola.biblioteca.model.enums.AdminRole;
 import com.escola.biblioteca.model.Adm;
 import com.escola.biblioteca.model.RefreshToken;
 import com.escola.biblioteca.repository.AdmRepository;
 import com.escola.biblioteca.security.JwtService;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -33,7 +35,8 @@ public class AuthService {
         RefreshToken stored = refreshTokenService.validateAndGet(refreshToken);
         // Rotação estrita: o refresh token usado é revogado e nunca pode ser reutilizado.
         refreshTokenService.revoke(refreshToken);
-        Adm adm = stored.getAdm();
+        Adm adm = admRepository.findById(stored.getAdmId())
+                .orElseThrow(() -> new BusinessException("error.auth.refresh.invalid"));
         return issueTokenPair(adm, httpRequest);
     }
 
@@ -45,13 +48,18 @@ public class AuthService {
     @Transactional
     public void logoutAll(String login) {
         admRepository.findByLogin(login)
-                .ifPresent(adm -> refreshTokenService.revokeAllByAdmId(adm.getId()));
+                .ifPresent(adm -> refreshTokenService.revokeAllByAdmId(adm.getCodigo()));
     }
 
     private TokenPair issueTokenPair(Adm adm, HttpServletRequest httpRequest) {
-        String access = jwtService.generateAccessToken(adm.getLogin());
+        AdminRole role = adm.getRole() != null ? adm.getRole() : AdminRole.INSTITUTION_ADMIN;
+        UUID institutionId = adm.getInstitutionId();
+        if (institutionId == null && role == AdminRole.INSTITUTION_ADMIN) {
+            institutionId = admRepository.findFirstInstitutionIdByAdmCodigo(adm.getCodigo()).orElse(null);
+        }
+        String access = jwtService.generateAccessToken(adm.getLogin(), role, institutionId);
         String refresh = refreshTokenService.issue(adm, httpRequest);
-        return new TokenPair(access, refresh, adm.getNome(), adm.getLogin());
+        return new TokenPair(access, refresh, adm.getNome(), adm.getLogin(), role, institutionId);
     }
 
     private Adm authenticate(LoginRequest request) {
@@ -63,8 +71,9 @@ public class AuthService {
             // Migração de senhas em texto puro (banco legado) para BCrypt.
             senhaOk = adm.getSenha().equals(request.senha());
             if (senhaOk) {
-                adm.setSenha(passwordEncoder.encode(request.senha()));
-                admRepository.save(adm);
+                String encoded = passwordEncoder.encode(request.senha());
+                adm.setSenha(encoded);
+                admRepository.updateSenha(adm.getCodigo(), encoded);
             }
         }
         if (!senhaOk) {

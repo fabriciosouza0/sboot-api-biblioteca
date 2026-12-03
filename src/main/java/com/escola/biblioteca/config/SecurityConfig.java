@@ -3,6 +3,7 @@ package com.escola.biblioteca.config;
 import com.escola.biblioteca.security.JwtAuthenticationFilter;
 import com.escola.biblioteca.security.RateLimitFilter;
 import com.escola.biblioteca.security.SecurityErrorWriter;
+import jakarta.servlet.DispatcherType;
 import java.util.Arrays;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,14 +47,24 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(eh -> eh
-                        .authenticationEntryPoint((request, response, ex) ->
-                                securityErrorWriter.write(request, response, HttpStatus.UNAUTHORIZED, "error.unauthorized"))
-                        .accessDeniedHandler((request, response, ex) ->
-                                securityErrorWriter.write(request, response, HttpStatus.FORBIDDEN, "error.accessdenied")))
+                        .authenticationEntryPoint((request, response, ex) -> {
+                            if (!response.isCommitted()) {
+                                securityErrorWriter.write(request, response, HttpStatus.UNAUTHORIZED, "error.unauthorized");
+                            }
+                        })
+                        .accessDeniedHandler((request, response, ex) -> {
+                            if (!response.isCommitted()) {
+                                securityErrorWriter.write(request, response, HttpStatus.FORBIDDEN, "error.accessdenied");
+                            }
+                        }))
                 .authorizeHttpRequests(auth -> auth
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.FORWARD, DispatcherType.ERROR).permitAll()
+                        .requestMatchers("/error").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/refresh").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/logout").permitAll()
+                        .requestMatchers("/actuator/health/**").permitAll()
+                        .requestMatchers("/swagger-ui/**", "/v3/api-docs/**").permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
@@ -69,7 +80,7 @@ public class SecurityConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
         List<String> origins = Arrays.stream(allowedOrigins.split(",")).map(String::trim).toList();
-        config.setAllowedOrigins(origins);
+        config.setAllowedOriginPatterns(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
         config.setAllowCredentials(true);
